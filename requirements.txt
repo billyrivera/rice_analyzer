@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-multipart
+numpy
+pillow
+pytz
+tf-keras
+tensorflow
+firebase-admin
+gunicorn
