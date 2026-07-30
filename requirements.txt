@@ -8,4 +8,3 @@ tf-keras
 tensorflow
 firebase-admin
 gunicorn
-opencv-python-headless

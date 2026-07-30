@@ -1,6 +1,5 @@
 import os
 import io
-import cv2
 import numpy as np
 from datetime import datetime
 import pytz
@@ -55,38 +54,35 @@ except Exception as e:
     model = None
 
 
-# 🌿 GREEN / RICE LEAF COLOR CHECKER FUNCTION
-def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 12.0) -> bool:
+# 🌿 LIGHTWEIGHT GREEN / RICE LEAF COLOR CHECKER (PIL + NumPy)
+def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 10.0) -> bool:
     """
-    Tinitingnan kung ang larawan ay may sapat na kulay Berde o Dilaw-Berde (Green/Yellow-Green)
-    na katangian ng dahon ng palay.
+    Tinitingnan kung ang larawan ay may sapat na kulay Berde/Dilaw (Green/Yellow-Green)
+    gamit ang PIL at NumPy para magaan at hindi mag-timeout sa Render.
     """
-    # I-convert ang bytes sa OpenCV BGR Format
-    nparr = np.frombuffer(image_bytes, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    
-    if img is None:
-        return False
+    try:
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        img_np = np.array(image, dtype=np.int16)
 
-    # I-convert sa HSV Color Space (Mas maganda para sa pagtukoy ng kulay)
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        r = img_np[:, :, 0]
+        g = img_np[:, :, 1]
+        b = img_np[:, :, 2]
 
-    # Range para sa Green at Yellowish-Green (Kulay ng Healthy, Tungro, at Zinc Deficiency Leaves)
-    lower_green = np.array([25, 35, 35])   # Low Hue (Kasamang naninilaw/namumula na dahon)
-    upper_green = np.array([90, 255, 255]) # High Hue (Masaganang Berde)
+        # Conditional Check para sa Berde at Dilaw-Berde (Green/Yellowish Leaf Color)
+        # 1. Ang Green (g) ay mas mataas sa Blue (b)
+        # 2. Ang Green (g) ay may sapat na intensity (> 40)
+        # 3. Ang Green/Red ratio ay tumutugma sa kulay ng dahon
+        green_mask = (g > b) & (g > 40) & (g >= (r * 0.7))
 
-    # Gumawa ng mask para sa green pixels
-    mask = cv2.inRange(hsv, lower_green, upper_green)
+        green_pixels = np.sum(green_mask)
+        total_pixels = img_np.shape[0] * img_np.shape[1]
+        green_percentage = (green_pixels / total_pixels) * 100
 
-    # Kwentahin kung ilang porsyento ng buong litrato ang may kulay berde/dilaw
-    green_pixels = cv2.countNonZero(mask)
-    total_pixels = img.shape[0] * img.shape[1]
-    green_percentage = (green_pixels / total_pixels) * 100
-
-    print(f"🍃 Green / Leaf Color Ratio: {green_percentage:.2f}%")
-
-    # Kapag higit sa minimum percentage (12%), ituturing na dahon ng palay
-    return green_percentage >= min_green_percentage
+        print(f"🍃 Green / Leaf Color Ratio: {green_percentage:.2f}%")
+        return green_percentage >= min_green_percentage
+    except Exception as e:
+        print(f"Color check error: {e}")
+        return True # Fallback sa True kung sakaling may parsing error
 
 
 # 3. Helper Function for Image Preprocessing
@@ -110,12 +106,11 @@ async def predict(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail="AI Model is not loaded on the server.")
     
     try:
-        # Process uploaded image
         image_bytes = await file.read()
 
-        # 🛑 STEP 1: SURIIN MUNA KUNG MAY KULAY NG DAHON (GREEN/YELLOW-GREEN)
-        if not is_rice_leaf_color(image_bytes, min_green_percentage=12.0):
-            print("❌ Walang nakitang sapat na kulay berde/dilaw sa litrato. Declared as Not Rice Leaf.")
+        # 🛑 STEP 1: LIGHTWEIGHT COLOR CHECK
+        if not is_rice_leaf_color(image_bytes, min_green_percentage=10.0):
+            print("❌ No leaf colors detected. Declared as Not Rice Leaf.")
             manila_tz = pytz.timezone("Asia/Manila")
             current_time_str = datetime.now(manila_tz).strftime("%B %d, %Y at %I:%M:%S %p")
             
@@ -127,17 +122,15 @@ async def predict(file: UploadFile = File(...)):
                 "timestamp": current_time_str
             }
 
-        # ✅ STEP 2: KUNG MAY KULAY DAHON, IPASA NA SA AI MODEL
+        # ✅ STEP 2: KAPAG MAY KULAY DAHON, RUN MODEL
         processed_image = preprocess_image(image_bytes)
         
-        # Run inference standalone
         predictions = model(processed_image, training=False).numpy()
         predicted_class_idx = int(np.argmax(predictions[0]))
         confidence = float(predictions[0][predicted_class_idx]) * 100
         
         result_label = classes[predicted_class_idx]
         
-        # Compute individual class probabilities
         all_probs_dict = {}
         for idx, cls in enumerate(classes):
             prob_percent = float(predictions[0][idx]) * 100
