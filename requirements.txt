@@ -4,7 +4,7 @@ python-multipart
 numpy
 pillow
 pytz
+tensorflow-cpu
 tf-keras
-tensorflow
 firebase-admin
 gunicorn

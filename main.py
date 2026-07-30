@@ -1,5 +1,6 @@
 import os
 import io
+import gc
 import numpy as np
 from datetime import datetime
 import pytz
@@ -9,7 +10,8 @@ import tf_keras as keras
 from PIL import Image
 import uvicorn
 
-# Disable Google Auth / GCE checks to prevent unnecessary metadata/JWT lookups
+# Disable unnecessary TensorFlow logs and memory overhead
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 os.environ["NO_GCE_CHECK"] = "True"
 os.environ["GOOGLE_AUTH_SUPPRESS_CREDENTIALS_WARNINGS"] = "True"
 
@@ -56,10 +58,6 @@ except Exception as e:
 
 # 🌿 LIGHTWEIGHT GREEN / RICE LEAF COLOR CHECKER (PIL + NumPy)
 def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 10.0) -> bool:
-    """
-    Tinitingnan kung ang larawan ay may sapat na kulay Berde/Dilaw (Green/Yellow-Green)
-    gamit ang PIL at NumPy para magaan at hindi mag-timeout sa Render.
-    """
     try:
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         img_np = np.array(image, dtype=np.int16)
@@ -68,10 +66,7 @@ def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 10.0) -
         g = img_np[:, :, 1]
         b = img_np[:, :, 2]
 
-        # Conditional Check para sa Berde at Dilaw-Berde (Green/Yellowish Leaf Color)
-        # 1. Ang Green (g) ay mas mataas sa Blue (b)
-        # 2. Ang Green (g) ay may sapat na intensity (> 40)
-        # 3. Ang Green/Red ratio ay tumutugma sa kulay ng dahon
+        # Conditional Check para sa Berde at Dilaw-Berde
         green_mask = (g > b) & (g > 40) & (g >= (r * 0.7))
 
         green_pixels = np.sum(green_mask)
@@ -82,7 +77,7 @@ def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 10.0) -
         return green_percentage >= min_green_percentage
     except Exception as e:
         print(f"Color check error: {e}")
-        return True # Fallback sa True kung sakaling may parsing error
+        return True
 
 
 # 3. Helper Function for Image Preprocessing
@@ -114,6 +109,7 @@ async def predict(file: UploadFile = File(...)):
             manila_tz = pytz.timezone("Asia/Manila")
             current_time_str = datetime.now(manila_tz).strftime("%B %d, %Y at %I:%M:%S %p")
             
+            gc.collect() # Clean RAM
             return {
                 "filename": file.filename,
                 "prediction": "Not Rice Leaf",
@@ -122,7 +118,7 @@ async def predict(file: UploadFile = File(...)):
                 "timestamp": current_time_str
             }
 
-        # ✅ STEP 2: KAPAG MAY KULAY DAHON, RUN MODEL
+        # ✅ STEP 2: RUN MODEL
         processed_image = preprocess_image(image_bytes)
         
         predictions = model(processed_image, training=False).numpy()
@@ -140,6 +136,9 @@ async def predict(file: UploadFile = File(...)):
         current_time = datetime.now(manila_tz)
         current_time_str = current_time.strftime("%B %d, %Y at %I:%M:%S %p")
         
+        # Free up unused memory
+        gc.collect()
+
         # 🔒 Confidence Threshold Check (80.0%)
         CONFIDENCE_THRESHOLD = 80.0
 
@@ -161,6 +160,7 @@ async def predict(file: UploadFile = File(...)):
         }
 
     except Exception as e:
+        gc.collect()
         raise HTTPException(status_code=500, detail=f"Error processing prediction: {str(e)}")
 
 
