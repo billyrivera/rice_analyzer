@@ -1,5 +1,6 @@
 import os
 import io
+import cv2
 import numpy as np
 from datetime import datetime
 import pytz
@@ -54,6 +55,40 @@ except Exception as e:
     model = None
 
 
+# 🌿 GREEN / RICE LEAF COLOR CHECKER FUNCTION
+def is_rice_leaf_color(image_bytes: bytes, min_green_percentage: float = 12.0) -> bool:
+    """
+    Tinitingnan kung ang larawan ay may sapat na kulay Berde o Dilaw-Berde (Green/Yellow-Green)
+    na katangian ng dahon ng palay.
+    """
+    # I-convert ang bytes sa OpenCV BGR Format
+    nparr = np.frombuffer(image_bytes, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    
+    if img is None:
+        return False
+
+    # I-convert sa HSV Color Space (Mas maganda para sa pagtukoy ng kulay)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+
+    # Range para sa Green at Yellowish-Green (Kulay ng Healthy, Tungro, at Zinc Deficiency Leaves)
+    lower_green = np.array([25, 35, 35])   # Low Hue (Kasamang naninilaw/namumula na dahon)
+    upper_green = np.array([90, 255, 255]) # High Hue (Masaganang Berde)
+
+    # Gumawa ng mask para sa green pixels
+    mask = cv2.inRange(hsv, lower_green, upper_green)
+
+    # Kwentahin kung ilang porsyento ng buong litrato ang may kulay berde/dilaw
+    green_pixels = cv2.countNonZero(mask)
+    total_pixels = img.shape[0] * img.shape[1]
+    green_percentage = (green_pixels / total_pixels) * 100
+
+    print(f"🍃 Green / Leaf Color Ratio: {green_percentage:.2f}%")
+
+    # Kapag higit sa minimum percentage (12%), ituturing na dahon ng palay
+    return green_percentage >= min_green_percentage
+
+
 # 3. Helper Function for Image Preprocessing
 def preprocess_image(image_bytes: bytes):
     image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
@@ -77,6 +112,22 @@ async def predict(file: UploadFile = File(...)):
     try:
         # Process uploaded image
         image_bytes = await file.read()
+
+        # 🛑 STEP 1: SURIIN MUNA KUNG MAY KULAY NG DAHON (GREEN/YELLOW-GREEN)
+        if not is_rice_leaf_color(image_bytes, min_green_percentage=12.0):
+            print("❌ Walang nakitang sapat na kulay berde/dilaw sa litrato. Declared as Not Rice Leaf.")
+            manila_tz = pytz.timezone("Asia/Manila")
+            current_time_str = datetime.now(manila_tz).strftime("%B %d, %Y at %I:%M:%S %p")
+            
+            return {
+                "filename": file.filename,
+                "prediction": "Not Rice Leaf",
+                "confidence": 0.0,
+                "all_probabilities": {},
+                "timestamp": current_time_str
+            }
+
+        # ✅ STEP 2: KUNG MAY KULAY DAHON, IPASA NA SA AI MODEL
         processed_image = preprocess_image(image_bytes)
         
         # Run inference standalone
@@ -96,6 +147,18 @@ async def predict(file: UploadFile = File(...)):
         current_time = datetime.now(manila_tz)
         current_time_str = current_time.strftime("%B %d, %Y at %I:%M:%S %p")
         
+        # 🔒 Confidence Threshold Check (80.0%)
+        CONFIDENCE_THRESHOLD = 80.0
+
+        if confidence < CONFIDENCE_THRESHOLD:
+            return {
+                "filename": file.filename,
+                "prediction": "Not Rice Leaf",
+                "confidence": round(confidence, 2),
+                "all_probabilities": all_probs_dict,
+                "timestamp": current_time_str
+            }
+
         return {
             "filename": file.filename,
             "prediction": result_label,
